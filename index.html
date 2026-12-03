@@ -297,6 +297,7 @@ textarea.inp{width:100%;min-height:90px;resize:vertical;font-size:13px;font-fami
 .pskip{display:flex;flex-direction:column;align-items:center;gap:4px;flex:none}
 .pskip small{font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--ink2)}
 .listbtn.quick{margin:12px 0 0;border-color:rgba(94,203,146,.35)}
+.listbtn.walk{margin-top:10px}
 .listbtn.quick .ic{background:var(--greenbg);color:var(--green)}
 .listbtn .qgo{flex:none;padding:8px 16px;border-radius:12px;background:var(--green);color:#06140d;font-weight:800;font-size:15px}
 .listbtn.on{border-color:var(--green);box-shadow:inset 0 0 0 1px var(--green)}
@@ -1209,6 +1210,13 @@ function homePage(p) {
       h('div', {class: 'grow'}, h('b', null, 'Only have 5 minutes?'), h('span', null, [qp.rev.length ? Math.min(qp.rev.length, 8) + ' review' + (qp.rev.length > 1 ? 's' : '') : '', qp.fresh.length ? qp.fresh.length + ' new phrase' + (qp.fresh.length > 1 ? 's' : '') : ''].filter(Boolean).join(' + ') || 'A quick practice')),
       h('span', {class: 'qgo'}, 'Go')));
 
+  // walk: one tap to the usual hands-free session, or the rest of a stopped one
+  const wc = hfResumeLeft(), wp = hfPrefs(), wl = hfLists().find(x => x[0] === wp.src) || hfLists()[0];
+  if (wc || wl)
+    p.append(h('button', {class: 'listbtn quick walk', onclick: walkNow}, h('span', {class: 'ic', html: I.play}),
+      h('div', {class: 'grow'}, h('b', null, wc ? 'Carry on your walk' : 'Walk'), h('span', null, wc ? wc.left.length + ' phrase' + (wc.left.length > 1 ? 's' : '') + ' left' : wp.min + ' min · ' + wl[1] + (wp.mode === 'talk' ? ' · it listens' : ' · screen can be locked'))),
+      h('span', {class: 'qgo'}, 'Go')));
+
   // continue
   const res = S.resume && LESSONS[S.resume.id] ? LESSONS[S.resume.id] : null;
   const nl = res || nextLesson('voyage');
@@ -1631,7 +1639,7 @@ async function syncPull(cfg) {
   const j = await r.json(); _syncSha = j.sha; _lastPull = Date.now();
   const remote = JSON.parse(b64dec(j.content));
   const before = JSON.stringify(S.srs) + JSON.stringify(S.done) + S.stars.length;
-  const keep = {resume: S.resume, placeResume: S.placeResume};
+  const keep = {resume: S.resume, placeResume: S.placeResume, hfResume: S.hfResume};   // a walk carries on on the phone it stopped on
   S = Object.assign(mergeState(S, remote), keep);
   localStorage.setItem(KEY, JSON.stringify(S));
   return before !== JSON.stringify(S.srs) + JSON.stringify(S.done) + S.stars.length;
@@ -2417,10 +2425,41 @@ function hfLists() {
   return [['due', 'Your reviews', due, true], ['recent', 'Recently learned', recent], ['tricky', 'Tricky phrases', tricky], ['stars', 'Favorites', S.stars.filter(hfReady)],
     ['next', nl ? 'Preview your next lesson' : '', nl ? nl.items.filter(hfReady) : [], true]].filter(x => x[1] && x[2].length);
 }
+/* Walk (2026-12-03, Zack: "do all"): it remembers his last mode, list and length, sizes the
+   session in minutes, and a stopped walk carries on from the next phrase he had not heard. */
+const HF_SEC = {pod: 7.6, talk: 12};   // about how long one phrase takes in each mode
+const hfPhrases = (mode, min) => Math.max(3, Math.round(min * 60 / HF_SEC[mode]));
+function hfPrefs() {
+  const p = S.hf || {};
+  return {mode: p.mode === 'talk' && micOn() ? 'talk' : 'pod', src: p.src || 'due', min: [5, 10, 15].includes(p.min) ? p.min : 10};
+}
+function hfResumeLeft() {   // what is left of a walk he stopped, for three days
+  const r = S.hfResume;
+  if (!r || !Array.isArray(r.list) || Date.now() - (r.t || 0) > 3 * 864e5) return null;
+  const left = r.list.slice(r.next || 0).filter(hfReady);
+  return left.length ? {mode: r.mode === 'talk' && micOn() ? 'talk' : 'pod', left} : null;
+}
+function hfRun(mode, list) { if (mode === 'talk') startTalk(list.filter(f => !ITEMS[f].rec)); else startHands(list); }
+function hfStart(mode, src, min) {
+  const lists = hfLists(), L = lists.find(x => x[0] === src) || lists[0];
+  if (!L) { toast('Audio is still loading…'); return; }
+  S.hf = {mode, src: L[0], min}; save();
+  const pick = L[3] ? L[2] : shuffle(L[2]);
+  hfRun(mode, (mode === 'talk' ? pick.filter(f => !ITEMS[f].rec) : pick).slice(0, hfPhrases(mode, min)));
+}
+function walkNow() {   // the home screen's one tap: carry on, or start his usual
+  const r = hfResumeLeft();
+  if (r) { hfRun(r.mode, r.left); return; }
+  const p = hfPrefs(); hfStart(p.mode, p.src, p.min);
+}
+function hfMark(mode, list, next) {   // where this walk is, so a stop can carry on later
+  S.hfResume = next >= list.length ? null : {mode, list, next, t: Date.now()}; save();
+}
 function hfPicker() {
   const lists = hfLists();
   if (!lists.length) { toast('Audio is still loading…'); return; }
-  let src = lists[0][0], len = 20, mode = micOn() ? 'talk' : 'pod';
+  const pr = hfPrefs(), cont = hfResumeLeft();
+  let src = lists.some(x => x[0] === pr.src) ? pr.src : lists[0][0], min = pr.min, mode = pr.mode;
   sheet((el, close) => {
     const modes = h('div', {class: 'seg'}), box = h('div'), seg = h('div', {class: 'seg'}), est = h('div', {class: 'muted small', style: 'margin:-4px 0 14px'}), what = h('p', {class: 'muted', style: 'margin:10px 0 14px'});
     const paint = () => {
@@ -2433,24 +2472,22 @@ function hfPicker() {
       lists.forEach(([k, t, l]) => box.append(h('button', {class: 'listbtn' + (src === k ? ' on' : ''), onclick: () => { src = k; paint(); }},
         h('span', {class: 'ic', html: src === k ? I.check : I.play}), h('div', {class: 'grow'}, h('b', null, t), h('span', null, l.length + ' phrase' + (l.length > 1 ? 's' : ''))))));
       seg.innerHTML = '';
-      [10, 20, 30].forEach(n => seg.append(h('button', {class: len === n ? 'on' : '', onclick: () => { len = n; paint(); }}, n + ' phrases')));
-      const n = Math.min(len, lists.find(x => x[0] === src)[2].length);
-      est.textContent = mode === 'talk' ? n + ' phrases · about ' + Math.max(1, Math.round(n * 12 / 60)) + ' min' : n + ' phrases · about ' + Math.max(1, Math.round(n * 7.6 / 60)) + ' min of audio';
+      [5, 10, 15].forEach(n => seg.append(h('button', {class: min === n ? 'on' : '', onclick: () => { min = n; paint(); }}, n + ' min')));
+      const n = Math.min(hfPhrases(mode, min), lists.find(x => x[0] === src)[2].length);
+      est.textContent = n + ' phrase' + (n > 1 ? 's' : '') + ' · about ' + Math.max(1, Math.round(n * HF_SEC[mode] / 60)) + ' min';
     };
     paint();
-    el.append(h('h2', null, 'Hands-free'), modes, what, box, h('div', {style: 'margin-top:6px'}, seg), est,
-      h('button', {class: 'btn primary', onclick: () => {
-        const [, , l, ordered] = lists.find(x => x[0] === src);
-        const pickd = (ordered ? l : shuffle(l));
-        close();
-        if (mode === 'talk') startTalk(pickd.filter(f => !ITEMS[f].rec).slice(0, len));
-        else startHands(pickd.slice(0, len));
-      }}, 'Start'));
+    el.append(h('h2', null, 'Hands-free'),
+      cont ? h('button', {class: 'listbtn quick', style: 'margin:0 0 14px', onclick: () => { close(); hfRun(cont.mode, cont.left); }},
+        h('span', {class: 'ic', html: I.play}), h('div', {class: 'grow'}, h('b', null, 'Carry on where you stopped'), h('span', null, cont.left.length + ' phrase' + (cont.left.length > 1 ? 's' : '') + ' left')), h('span', {class: 'qgo'}, 'Go')) : null,
+      modes, what, box, h('div', {style: 'margin-top:6px'}, seg), est,
+      h('button', {class: 'btn primary', onclick: () => { close(); hfStart(mode, src, min); }}, 'Start'));
   });
 }
 function startTalk(list) {
   if (!list.length) { toast('Nothing to practise there yet'); return; }
   session = {kind: 'hands', talk: 1, list, steps: [{t: 'talk'}], i: 0, ok: 0, bad: 0, missed: [], t0: Date.now()};
+  hfMark('talk', list, 0);
   enterSession();
 }
 /* Hands-free, listening: English cue → it listens → right: hear it once and move on;
@@ -2546,7 +2583,7 @@ VIEWS.talk = function (st, inner) {
       } else { await wait(400); await play(f); }
       if (my !== token) return;
       await wait(800);
-      i++;
+      i++; hfMark('talk', list, i);
     }
     if (my === token && i >= list.length) end(true);
   }
@@ -2579,6 +2616,7 @@ VIEWS.talk = function (st, inner) {
 };
 function startHands(list) {
   session = {kind: 'hands', list, steps: [{t: 'hands'}], i: 0, ok: 0, bad: 0, missed: [], t0: Date.now()};
+  hfMark('pod', list, 0);
   enterSession();
 }
 function b64bytes(b64) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
@@ -2614,7 +2652,7 @@ VIEWS.hands = function (st, inner) {
   const s = session, list = s.list;
   hfInit(s);
   const due = new Set(dueList());   // walking reviews count: what he hears from his due list moves up
-  const heard = f => hfKeep(s, f, due.has(f) ? true : null);
+  const heard = f => { if (!s.logged.has(f)) hfMark('pod', list, list.indexOf(f) + 1); hfKeep(s, f, due.has(f) ? true : null); };
   const cnt = h('div', {class: 'kick', style: 'text-align:center;margin:0'}), phase = h('div', {class: 'hfphase'}, 'Getting the audio ready…');
   const top = h('div', {class: 'hftop'}), bottom = h('div', {class: 'hfbot'}), ph = h('div', {class: 'faint small'});
   const card = h('div', {class: 'hfcard'}, cnt, top, phase, bottom, ph);
