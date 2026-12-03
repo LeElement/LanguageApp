@@ -2395,6 +2395,20 @@ VIEWS.ear = function (st, inner) {
    keeps playing with the screen locked (iOS won't start new clips from a locked page).
    It can't hear him, so it never moves a phrase up; he can mark the ones he missed. */
 const hfReady = f => ITEMS[f] && hasAudio(f) && hasAudio('en|' + ITEMS[f].e);
+/* Saved as it goes (Zack, 2026-12-03: "remember everything, not if i just complete it").
+   Each phrase is graded and counted the moment its French has played, so locking the phone,
+   closing the app or never tapping Done loses nothing. The end screen only corrects. */
+function hfInit(s) { s.snap = s.snap || {}; s.applied = s.applied || {}; s.logged = s.logged || new Set(); }
+function hfApply(s, f, ok) {   // grade it now, keeping how it was so the end screen can change it
+  if (!(f in s.snap)) s.snap[f] = S.srs[f] ? Object.assign({}, S.srs[f]) : null;
+  if (f in s.applied && s.applied[f] === ok) return;
+  if (f in s.applied) { if (s.snap[f]) S.srs[f] = Object.assign({}, s.snap[f]); else delete S.srs[f]; }
+  s.applied[f] = ok; grade(f, ok); save();
+}
+function hfKeep(s, f, ok) {   // heard: grade it and count it once
+  hfApply(s, f, ok);
+  if (!s.logged.has(f)) { s.logged.add(f); logActivity('review', 1); }
+}
 function hfLists() {
   const due = dueList().filter(hfReady);
   const recent = Object.keys(S.srs).filter(hfReady).sort((a, b) => (S.srs[b].t || 0) - (S.srs[a].t || 0)).slice(0, 40);
@@ -2445,6 +2459,7 @@ function startTalk(list) {
    (iOS gives a locked page no microphone), so it holds a wake lock. */
 VIEWS.talk = function (st, inner) {
   const s = session, list = s.list, res = {};
+  hfInit(s);
   let i = 0, token = 0, running = false, tapMode = false, quiet = 0, override = false, okOnce = false;
   const cnt = h('div', {class: 'kick', style: 'text-align:center;margin:0'}), phase = h('div', {class: 'hfphase'}, 'Ready');
   const top = h('div', {class: 'hftop'}), heard = h('div', {class: 'talkheard'}), bottom = h('div', {class: 'hfbot'}), dots = h('div', {class: 'talkdots'});
@@ -2524,9 +2539,9 @@ VIEWS.talk = function (st, inner) {
       }
       rightBtn.style.visibility = 'hidden';
       res[f] = got ? (n === 0 ? 'first' : 'later') : 'missed';
+      hfKeep(s, f, got ? (n === 0 ? true : null) : false);   // saved now, not at the end
       if (got) {
         sfx('ok'); setPhase(n === 0 ? 'Yes!' : 'Got it'); bottom.textContent = it.f;
-        if (n === 0) grade(f, true);
         await play(f);
       } else { await wait(400); await play(f); }
       if (my !== token) return;
@@ -2554,9 +2569,9 @@ VIEWS.talk = function (st, inner) {
     });
     inner.append(box);
     footer(h('button', {class: 'btn primary', onclick: () => {
-      marked.forEach(f => grade(f, false));
+      done.forEach(f => hfKeep(s, f, marked.has(f) ? false : res[f] === 'first' ? true : null));   // already saved; this only corrects
       s.bad = marked.size; s.ok = done.length - marked.size; s.heard = done.length; s.missed = [...marked];
-      logActivity('review', done.length); next();
+      next();
     }}, 'Done'));
   }
   show(); tries(0); paintBtn();
@@ -2597,6 +2612,9 @@ async function hfTrack(list) {
 }
 VIEWS.hands = function (st, inner) {
   const s = session, list = s.list;
+  hfInit(s);
+  const due = new Set(dueList());   // walking reviews count: what he hears from his due list moves up
+  const heard = f => hfKeep(s, f, due.has(f) ? true : null);
   const cnt = h('div', {class: 'kick', style: 'text-align:center;margin:0'}), phase = h('div', {class: 'hfphase'}, 'Getting the audio ready…');
   const top = h('div', {class: 'hftop'}), bottom = h('div', {class: 'hfbot'}), ph = h('div', {class: 'faint small'});
   const card = h('div', {class: 'hfcard'}, cnt, top, phase, bottom, ph);
@@ -2643,7 +2661,7 @@ VIEWS.hands = function (st, inner) {
       show(i, 'listen'); fill.style.width = (i / segs.length * 100) + '%';
       await play(q); if (my !== token) return;
       show(i, 'think'); await wait(sg.rec ? 2200 : 3500); if (my !== token) return;
-      show(i, 'ans'); await play(a); await wait(900); if (my !== token) return;
+      show(i, 'ans'); await play(a); heard(sg.f); await wait(900); if (my !== token) return;
       await play(sg.rec ? sg.f : a); await wait(1500); if (my !== token) return;
     }
     running = false; paintBtn(); end(true);
@@ -2652,11 +2670,11 @@ VIEWS.hands = function (st, inner) {
   function end(finished) {
     s.cleanup();
     inner.innerHTML = '';
-    const marked = new Set();
+    const marked = new Set(), got = list.filter(f => s.logged.has(f));
     inner.append(h('div', {class: 'kick'}, 'Hands-free'), h('div', {class: 'qtitle', style: 'margin-bottom:4px'}, finished ? 'Done!' : 'Stopped'),
-      h('div', {class: 'muted', style: 'margin-bottom:14px'}, 'Any you couldn\'t say? Tap them and they\'ll come back in your reviews tomorrow.'));
+      h('div', {class: 'muted', style: 'margin-bottom:14px'}, got.length ? 'Saved as you went. Any you couldn\'t say? Tap them and they\'ll come back in your reviews tomorrow.' : 'Nothing practised yet.'));
     const box = h('div', {class: 'ilist'});
-    list.slice(0, cur < 0 ? list.length : Math.max(cur + 1, 1)).forEach(f => {
+    got.forEach(f => {
       const it = ITEMS[f];
       const r = h('button', {class: 'hfrow'}, h('div', {class: 'grow'}, h('b', null, it.f), h('span', null, it.e)), h('span', {class: 'hfmark'}, marked.has(f) ? 'Missed' : 'Got it'));
       r.onclick = () => { if (marked.has(f)) marked.delete(f); else marked.add(f); r.classList.toggle('on', marked.has(f)); r.querySelector('.hfmark').textContent = marked.has(f) ? 'Missed' : 'Got it'; };
@@ -2664,10 +2682,9 @@ VIEWS.hands = function (st, inner) {
     });
     inner.append(box);
     footer(h('button', {class: 'btn primary', onclick: () => {
-      const due = new Set(dueList());   // walking reviews count: what he got from his due list moves up
-      list.slice(0, box.children.length).forEach(f => grade(f, !marked.has(f) ? (due.has(f) ? true : null) : false));
-      s.bad = marked.size; s.ok = box.children.length - marked.size; s.heard = box.children.length; s.missed = [...marked];
-      logActivity('review', box.children.length); next();
+      got.forEach(f => hfKeep(s, f, marked.has(f) ? false : due.has(f) ? true : null));   // already saved; this only corrects
+      s.bad = marked.size; s.ok = got.length - marked.size; s.heard = got.length; s.missed = [...marked];
+      next();
     }}, 'Done'));
   }
   (async () => {
@@ -2681,9 +2698,10 @@ VIEWS.hands = function (st, inner) {
         const t = au.currentTime; fill.style.width = (t / tr.dur * 100) + '%';
         let i = segs.findIndex(sg => t < sg.end); if (i < 0) i = segs.length - 1;
         const sg = segs[i]; show(i, t < sg.think ? 'listen' : t < sg.ans ? 'think' : 'ans');
+        if (t >= sg.ans + .6) heard(sg.f);   // its French has played: saved (a skip never gets here)
       };
       au.onplay = () => { running = true; paintBtn(); }; au.onpause = () => { running = false; paintBtn(); };
-      au.onended = () => end(true);
+      au.onended = () => { if (segs.length) heard(segs[segs.length - 1].f); end(true); };
       setMeta();
       if (ms) { const hd = (a, f) => { try { ms.setActionHandler(a, f); } catch (e) {} };
         hd('play', () => au.play()); hd('pause', () => au.pause()); hd('previoustrack', () => jump(-1)); hd('nexttrack', () => jump(1)); }
@@ -2751,7 +2769,7 @@ function finish() {
     primary = h('button', {class: 'btn primary', onclick: () => startEar(s.id)}, 'Again');
     logActivity('review', 0); save();
   } else if (s.kind === 'hands') {
-    title = 'Hands-free done'; sub = s.heard + ' phrases' + (s.bad ? ', ' + s.bad + ' back in tomorrow\'s reviews' : '') + '.';
+    title = 'Hands-free done'; sub = s.heard + ' phrase' + (s.heard === 1 ? '' : 's') + (s.bad ? ', ' + s.bad + ' back in tomorrow\'s reviews' : '') + '.';
     primary = h('button', {class: 'btn primary', onclick: () => startHands(s.list)}, 'Play it again');
   } else if (s.kind === 'verb') {
     title = 'Verb practice done'; sub = DATA.verbs[s.id].inf;
