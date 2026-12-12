@@ -93,7 +93,9 @@ svg{display:block}
 .trip .jn small{font-size:20px;font-weight:700;color:var(--ink2);margin-left:6px;letter-spacing:0}
 .trip .tower{position:absolute;right:16px;bottom:0;width:84px;height:168px;opacity:.12;color:var(--silver)}
 .trip .tower svg{width:100%;height:100%}
-.trip .plan{margin-top:14px;font-size:14px;color:var(--ink2);max-width:80%}
+.trip .plan{margin-top:14px;font-size:14px;color:var(--ink2);max-width:80%;display:block;text-align:left;line-height:1.45}
+.trip .pchg{display:block;margin-top:6px;font-size:13px;font-weight:700;color:var(--silver2)}
+.listbtn.on{border-color:rgba(94,203,146,.6)}
 .next .kicker{font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
 .next h2{font-size:24px;margin:6px 0 4px}
 .next .goal{color:var(--ink2);margin-bottom:16px}
@@ -497,7 +499,7 @@ const icon = (n, cls) => h('span', {class: cls || '', html: I[n], style: 'displa
 
 /* ---------------- storage ---------------- */
 const KEY = 'ff2';
-const DEFAULTS = {v: 1, srs: {}, done: {}, stars: [], days: {}, set: {trip: '2027-05-28', phon: true, auto: true, sfx: true, size: 15, remind: 21, badge: false, mic: true}, onboard: false, resume: null, tests: {}, mine: [], placed: {}, placeResume: null, placeHide: false, roles: {}, ear: {}};
+const DEFAULTS = {v: 1, srs: {}, done: {}, stars: [], days: {}, set: {trip: '2027-05-28', phon: true, auto: true, sfx: true, size: 15, remind: 21, badge: false, mic: true, goal: ''}, onboard: false, resume: null, tests: {}, mine: [], placed: {}, placeResume: null, placeHide: false, roles: {}, ear: {}};
 let S = load();
 function load() {
   let s = null;
@@ -534,8 +536,10 @@ const isStar = f => S.stars.includes(f);
 function toggleStar(f) { const i = S.stars.indexOf(f); if (i >= 0) S.stars.splice(i, 1); else S.stars.push(f); save(); return i < 0; }
 
 /* ---------------- activity & streak ---------------- */
+let _actAt = 0;   // last answer: the time since then counts as study time, if under 2 minutes
 function logActivity(kind, n = 1) {
   const k = ymd(studyDate()); const d = S.days[k] || (S.days[k] = {a: 0, l: 0, r: 0});
+  const now = Date.now(); if (now - _actAt < 120000) d.s = (d.s || 0) + Math.round((now - _actAt) / 1000); _actAt = now;
   d.a += n; if (kind === 'lesson') d.l++; if (kind === 'review') d.r += n; save();
   reportMC();
 }
@@ -779,10 +783,11 @@ function lessonPool(f) {
   return [l.items, u.lessons.flatMap(x => x.items), c.units.flatMap(x => x.lessons.flatMap(y => y.items))];
 }
 function distract(f, n, field) {
-  const out = [], seen = new Set([base(ITEMS[f][field])]), meaning = base(ITEMS[f].e);
+  const out = [], seen = new Set([base(ITEMS[f][field])]), meaning = base(ITEMS[f].e), words = base(core(ITEMS[f].f));
   for (const src of lessonPool(f)) for (const g of shuffle(src)) {
     if (out.length >= n) return out;
     if (field === 'f' && base(ITEMS[g].e) === meaning) continue;   // same meaning = also a right answer, never a "wrong" option
+    if (base(core(ITEMS[g].f)) === words) continue;   // same words (Ce sera tout ? / Ce sera tout): only the tune differs
     const k = base(ITEMS[g][field]); if (seen.has(k)) continue;
     seen.add(k); out.push(g);
   }
@@ -1074,7 +1079,7 @@ function applyPlacement(s, rows, go) {
 }
 
 function resumeSession() { if (!S.resume) return; session = S.resume; session.t0 = Date.now(); enterSession(); }
-function enterSession() { stopAudio(); render(); }
+function enterSession() { stopAudio(); if (Date.now() - _actAt >= 120000) _actAt = Date.now(); render(); }   // a fresh start clocks from here
 function persistResume() {
   if (session && session.kind === 'lesson' && !session.finished) { S.resume = {kind: 'lesson', id: session.id, steps: session.steps, i: session.i, ok: session.ok, bad: session.bad, missed: session.missed}; save(); }
   if (session && session.kind === 'place') { S.placeResume = JSON.parse(JSON.stringify(session)); save(); }
@@ -1166,6 +1171,42 @@ function tripInfo() {
   const days = Math.round((trip - today) / DAY);
   return {days, date: trip};
 }
+/* Lock-in (2026-12-09, Zack: "school is done for a month so i will be locking in"): a finish-by
+   date turns the weekly pace into a daily lesson target. The target is counted from the start of
+   today, so finishing lessons ticks "today" up instead of shrinking the target. */
+function goalDaysLeft(g) { const [y, m, d] = g.split('-').map(Number); return Math.round((new Date(y, m - 1, d, 4) - dayAt(0)) / DAY) + 1; }
+function mainDoneToday() {   // lessons really done today; placing out, skipping and testing out lower the target instead
+  const t0 = dayAt(0); let n = 0;
+  for (const u of COURSES.voyage.units) for (const l of u.lessons) { const x = S.done[l.id]; if (x && lessonDone(l.id) && !x.place && !x.skip && !x.test && (x.f || x.t) >= t0) n++; }
+  return n;
+}
+function goalPace() {
+  if (!S.set.goal) return null;
+  const daysLeft = goalDaysLeft(S.set.goal); if (daysLeft < 1) return null;   // the date passed: back to the trip pace
+  const [y, m, d] = S.set.goal.split('-').map(Number), cp = courseProgress('voyage'), today = mainDoneToday();
+  return {date: new Date(y, m - 1, d), daysLeft, today, perDay: Math.max(1, Math.ceil((cp.n - cp.d + today) / daysLeft))};
+}
+const fmtDay = g => { const [y, m, d] = g.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-US', {weekday: 'short', month: 'short', day: 'numeric'}); };
+function goalSheet() {
+  sheet((el, close) => {
+    const cp = courseProgress('voyage'), left = cp.n - cp.d + mainDoneToday();
+    const opt = (label, val) => {
+      const per = val ? Math.max(1, Math.ceil(left / goalDaysLeft(val))) : 0, mins = Math.max(10, Math.round(per * 6 / 5) * 5);
+      return h('button', {class: 'listbtn' + ((S.set.goal || '') === val ? ' on' : ''), onclick: () => { S.set.goal = val; save(); close(); render(); toast(val ? per + ' lesson' + (per > 1 ? 's' : '') + ' a day. Allez !' : 'Back to the trip pace'); }},
+        h('div', {class: 'grow'}, h('b', null, label), h('span', null, val ? fmtDay(val) + ' · ' + per + ' lesson' + (per > 1 ? 's' : '') + ' a day, about ' + mins + ' min with reviews' : 'The pace you need before you fly')));
+    };
+    el.append(h('h2', null, 'Finish the main course by…'),
+      h('p', {class: 'muted'}, (cp.n - cp.d) + ' of ' + cp.n + ' lessons left. Pick a date and Home shows how many lessons to do each day.' + (goalPace() ? ' Now: ' + fmtDay(S.set.goal) + '.' : '')),
+      opt('In 2 weeks', ymd(studyDate(14))), opt('In 4 weeks', ymd(studyDate(28))), opt('In 6 weeks', ymd(studyDate(42))), opt('In 8 weeks', ymd(studyDate(56))), opt('Before the trip', ''));
+  });
+}
+const fmtMin = sec => { const m = Math.round(sec / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0'); };
+function todayLine() {   // today's study time, and the week's
+  const td = S.days[ymd(studyDate())], d0 = studyDate(); d0.setDate(d0.getDate() - (d0.getDay() + 6) % 7);
+  let wk = 0; for (let i = 0; i < 7; i++) { const d = new Date(d0); d.setDate(d0.getDate() + i); const x = S.days[ymd(d)]; if (x) wk += x.s || 0; }
+  if (!td || !td.a) return wk >= 60 ? 'This week: ' + fmtMin(wk) + '. Any lesson or review counts' : 'Any lesson or review counts';
+  return (td.s ? 'Today: ' + fmtMin(td.s) : 'Practised today') + (wk - (td.s || 0) >= 60 ? ' · this week: ' + fmtMin(wk) : '');
+}
 function homePage(p) {
   const hr = new Date().getHours();
   p.append(h('div', {class: 'ptitle'},
@@ -1175,12 +1216,19 @@ function homePage(p) {
   // trip countdown + pace
   const {days, date} = tripInfo();
   const cp = courseProgress('voyage');
-  const left = cp.n - cp.d;
+  const left = cp.n - cp.d, gp = goalPace();
   let plan;
-  if (days > 0 && left > 0) {
+  if (gp && left > 0) {
+    const dt = gp.date.toLocaleDateString('en-US', {month: 'short', day: 'numeric'});
+    plan = h('button', {class: 'plan', onclick: goalSheet}, gp.today >= gp.perDay
+      ? [h('b', {style: 'color:var(--green)'}, 'Today\'s ' + gp.perDay + ' lesson' + (gp.perDay > 1 ? 's' : '') + ': done.'), ' On track for ' + dt + '. ' + cp.d + ' of ' + cp.n + ' done.']
+      : [h('b', {style: 'color:var(--ink)'}, gp.perDay + ' lesson' + (gp.perDay > 1 ? 's' : '') + ' a day'), ' finishes the main course by ' + dt + '. Today: ' + gp.today + ' of ' + gp.perDay + '.'],
+      h('span', {class: 'pchg'}, 'Change the date ›'));
+  } else if (days > 0 && left > 0) {
     const weeks = Math.max(1, days / 7);
     const perWeek = Math.ceil(left / weeks);
-    plan = h('div', {class: 'plan'}, h('b', {style: 'color:var(--ink)'}, perWeek + ' lesson' + (perWeek > 1 ? 's' : '') + ' a week'), ' finishes the main course before you fly. ' + cp.d + ' of ' + cp.n + ' done.');
+    plan = h('button', {class: 'plan', onclick: goalSheet}, h('b', {style: 'color:var(--ink)'}, perWeek + ' lesson' + (perWeek > 1 ? 's' : '') + ' a week'), ' finishes the main course before you fly. ' + cp.d + ' of ' + cp.n + ' done.',
+      h('span', {class: 'pchg'}, S.set.goal ? 'Your finish date passed. Pick a new one ›' : 'Locking in? Set a finish date ›'));
   } else if (days > 0) plan = h('div', {class: 'plan'}, 'Main course complete. Keep your reviews and shadowing going so it all stays fresh.');
   else plan = h('div', {class: 'plan'}, 'Bon voyage ! Use the Guide tab as your phrasebook.');
   p.append(h('div', {class: 'card trip'},
@@ -1203,6 +1251,28 @@ function homePage(p) {
       h('button', {class: 'btn primary', style: 'margin-top:14px', onclick: () => placeSheet('voyage')}, 'Find my level')));
   }
 
+  // today, in the order that works (2026-12-09): reviews first, because they're the phrases about
+  // to slip, then the next lesson; the short-on-time options after
+  const due = dueList().length;
+  const revCard = h('div', {class: 'card row'},
+    h('div', {class: 'grow'}, h('b', {style: 'font-size:17px'}, due ? due + ' phrase' + (due > 1 ? 's' : '') + ' to review' : 'Reviews: all caught up'),
+      h('div', {class: 'muted small'}, due ? (due > S.set.size ? 'Do these first: ' + Math.ceil(due / S.set.size) + ' short rounds.' : 'Do these first. A few minutes.') : (upcoming(1) ? upcoming(1) + ' coming up tomorrow' : 'Finish a lesson to start your review queue'))),
+    due ? h('div', {style: 'display:grid;gap:8px'}, h('button', {class: 'btn green sm', onclick: () => startReview(dueList(), 'mixed', 'review')}, 'Review'),
+      h('button', {class: 'btn ghost sm', 'aria-label': 'Review by audio, hands-free', onclick: hfPicker}, 'Audio')) : null);
+  const res = S.resume && LESSONS[S.resume.id] ? LESSONS[S.resume.id] : null;
+  const nl = res || nextLesson('voyage');
+  p.append(h('div', {class: 'sect'}, 'Today'));
+  if (due) p.append(revCard);
+  if (nl) {
+    const u = UNITS[nl.unit];
+    p.append(h('div', {class: 'card next'},
+      h('div', {class: 'kicker'}, (res ? 'In progress · ' : 'Next · ') + SHORT[nl.course] + ' · Unit ' + u.n + ' · Lesson ' + nl.n),
+      h('h2', null, nl.t),
+      h('div', {class: 'goal'}, lessonGoal(nl) + ' · ' + lessonMinutes(nl) + ' min'),
+      h('button', {class: 'btn primary', onclick: () => res ? resumeSession() : startLesson(nl.id)}, res ? 'Resume lesson' : 'Start lesson')));
+  } else p.append(h('div', {class: 'card'}, h('b', null, 'Main course finished.'), h('div', {class: 'muted'}, 'Try Argot or Grammaire next, and keep shadowing.')));
+  if (!due) p.append(revCard);
+
   // five minutes: the easy win on a busy day
   const qp = quickPlan();
   if (qp.rev.length || qp.fresh.length || qp.extra.length)
@@ -1217,27 +1287,6 @@ function homePage(p) {
       h('div', {class: 'grow'}, h('b', null, wc ? 'Carry on your walk' : 'Walk'), h('span', null, wc ? wc.left.length + ' phrase' + (wc.left.length > 1 ? 's' : '') + ' left' : wp.min + ' min · ' + wl[1] + (wp.mode === 'talk' ? ' · it listens' : ' · screen can be locked'))),
       h('span', {class: 'qgo'}, 'Go')));
 
-  // continue
-  const res = S.resume && LESSONS[S.resume.id] ? LESSONS[S.resume.id] : null;
-  const nl = res || nextLesson('voyage');
-  p.append(h('div', {class: 'sect'}, res ? 'Pick up where you left off' : 'Next lesson'));
-  if (nl) {
-    const u = UNITS[nl.unit];
-    p.append(h('div', {class: 'card next'},
-      h('div', {class: 'kicker'}, SHORT[nl.course] + ' · Unit ' + u.n + ' · Lesson ' + nl.n),
-      h('h2', null, nl.t),
-      h('div', {class: 'goal'}, lessonGoal(nl) + ' · ' + lessonMinutes(nl) + ' min'),
-      h('button', {class: 'btn primary', onclick: () => res ? resumeSession() : startLesson(nl.id)}, res ? 'Resume lesson' : 'Start lesson')));
-  } else p.append(h('div', {class: 'card'}, h('b', null, 'Main course finished.'), h('div', {class: 'muted'}, 'Try Argot or Grammaire next, and keep shadowing.')));
-
-  // review
-  const due = dueList().length;
-  p.append(h('div', {class: 'card row', style: 'margin-top:12px'},
-    h('div', {class: 'grow'}, h('b', {style: 'font-size:17px'}, due ? due + ' phrase' + (due > 1 ? 's' : '') + ' to review' : 'Reviews: all caught up'),
-      h('div', {class: 'muted small'}, due ? 'A few minutes. This is what makes it stick.' : (upcoming(1) ? upcoming(1) + ' coming up tomorrow' : 'Finish a lesson to start your review queue'))),
-    due ? h('div', {style: 'display:grid;gap:8px'}, h('button', {class: 'btn green sm', onclick: () => startReview(dueList(), 'mixed', 'review')}, 'Review'),
-      h('button', {class: 'btn ghost sm', 'aria-label': 'Review by audio, hands-free', onclick: hfPicker}, 'Audio')) : null));
-
   // week
   p.append(h('div', {class: 'sect'}, 'This week'));
   const st = streak();
@@ -1248,7 +1297,7 @@ function homePage(p) {
     const on = S.days[ymd(d)] && S.days[ymd(d)].a > 0;
     wk.append(h('div', {class: 'd' + (on ? ' on' : '') + (i === dow ? ' today' : '')}, h('i', {html: on ? I.check.replace('stroke-width="3"', 'stroke-width="3.4" width="15" height="15"') : ''}), L));
   });
-  p.append(h('div', {class: 'card'}, h('div', {class: 'row'}, h('span', {html: I.flame, style: 'width:24px;height:24px;color:var(--silver);flex:none'}), h('div', {class: 'grow'}, h('b', null, st ? st + '-day streak' : 'Start a streak today'), h('div', {class: 'muted small'}, 'Any lesson or review counts'))), wk));
+  p.append(h('div', {class: 'card'}, h('div', {class: 'row'}, h('span', {html: I.flame, style: 'width:24px;height:24px;color:var(--silver);flex:none'}), h('div', {class: 'grow'}, h('b', null, st ? st + '-day streak' : 'Start a streak today'), h('div', {class: 'muted small'}, todayLine()))), wk));
 
   const ss = srsStats();
   p.append(h('div', {class: 'sect'}, 'Your French'));
@@ -1539,6 +1588,7 @@ function settingsSheet() {
     [10, 15, 20, 30].forEach(n => size.append(h('option', {value: n, selected: S.set.size === n}, n)));
     el.append(h('h2', null, 'Settings'),
       h('div', {class: 'field'}, h('div', null, h('label', null, 'Trip date'), h('div', {class: 'd'}, 'Drives the countdown and pace')), date),
+      h('div', {class: 'field'}, h('div', null, h('label', null, 'Finish the main course by'), h('div', {class: 'd'}, goalPace() ? fmtDay(S.set.goal) + ' · ' + goalPace().perDay + ' lessons a day' : 'Before the trip')), h('button', {class: 'btn ghost sm', onclick: () => { close(); goalSheet(); }}, 'Change')),
       sw('phon', 'Pronunciation hints', 'Show “bon-zhoor” spellings under phrases'),
       sw('auto', 'Play audio automatically', 'Hear each phrase as it appears'),
       sw('sfx', 'Sound effects', 'Chimes for right and wrong answers'),
@@ -1557,7 +1607,7 @@ function settingsSheet() {
         h('button', {class: 'btn ghost sm', style: 'width:100%', onclick: () => { close(); restoreSheet(); }}, 'Restore')),
       h('div', {class: 'sect'}, 'How this app teaches'),
       h('div', {class: 'muted small'}, methodNote()),
-      h('button', {class: 'btn link', style: 'margin-top:14px;color:var(--amber)', onclick: () => confirmSheet('Reset all progress?', 'Lessons, reviews, favorites and streak will be erased from this phone.', 'Erase everything', () => { localStorage.removeItem(KEY); S = load(); S.onboard = true; save(); close(); render(); })}, 'Reset progress'),
+      h('button', {class: 'btn link', style: 'margin-top:14px;color:var(--amber)', onclick: () => confirmSheet('Reset all progress?', 'Lessons, reviews, favorites and streak will be erased from this phone.', 'Erase everything', () => { localStorage.removeItem(KEY); S = load(); S.onboard = true; S.split1 = 1; save(); close(); render(); })}, 'Reset progress'),
       h('button', {class: 'btn primary', style: 'margin-top:6px', onclick: () => { close(); render(); }}, 'Done'));
   });
 }
@@ -2765,7 +2815,7 @@ function finish() {
   let title = 'Session complete', sub = '', cando = null, primary = null;
   if (s.kind === 'lesson') {
     const l = LESSONS[s.id];
-    S.done[l.id] = {t: Date.now(), s: acc};
+    S.done[l.id] = {t: Date.now(), s: acc, f: S.done[l.id] ? (S.done[l.id].f || S.done[l.id].t) : Date.now()};
     l.items.forEach(f => introduce(f, 1));
     if (S.resume && S.resume.id === l.id) S.resume = null;
     logActivity('lesson'); save();
@@ -2845,6 +2895,7 @@ document.addEventListener('keydown', e => {
   if (n >= 1 && n <= 4) { const o = SV.body.querySelectorAll('.opt')[n - 1]; if (o) o.click(); }
   if (e.key === 'Enter') { const b = SV.foot.querySelector('.btn:not([disabled])'); if (b) b.click(); }
 });
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persisted().then(p => p || navigator.storage.persist()).catch(() => {}); } catch (e) {}   // don't let the phone clear a month of progress
 spreadBacklog();
 render();
 updateBadge();
